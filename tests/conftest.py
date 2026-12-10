@@ -46,6 +46,7 @@ def stub_translator(monkeypatch):
         raise compiler.CompileFailed("unknown text in stub")
 
     monkeypatch.setattr(compiler, "translator", fake)
+    monkeypatch.setattr(compiler, "batch_translator", None)
     compiler._cache.clear()
     fake.table = table
     fake.calls = calls

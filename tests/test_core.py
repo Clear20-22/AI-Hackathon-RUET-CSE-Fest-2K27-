@@ -53,6 +53,7 @@ def stub(monkeypatch):
     async def fake(text, deadline, hint=""):
         return json.loads(json.dumps(RULE_TEXTS[text]))
     monkeypatch.setattr(compiler, "translator", fake)
+    monkeypatch.setattr(compiler, "batch_translator", None)
     compiler._cache.clear()
 
 

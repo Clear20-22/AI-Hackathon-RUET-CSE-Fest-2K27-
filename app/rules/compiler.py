@@ -161,104 +161,158 @@ def _parse_json(text: str) -> Any:
         raise
 
 
-async def llm_translate(text: str, deadline: float, hint: str = "") -> dict:
-    """One Claude call. The timeout is the remaining request budget."""
-    sem = _get_sem()
-    remaining = deadline - time.monotonic()
-    if remaining <= 0.2:
-        raise CompileFailed("no budget")
-    await asyncio.wait_for(sem.acquire(), timeout=remaining)
-    try:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.2:
-            raise CompileFailed("no budget")
-        user = f"<rule_text>{text}</rule_text>"
-        if hint:
-            user += f"\n\nYour previous answer had a problem: {hint}. Fix it and output only the JSON object."
-        import anthropic
-
-        client = _get_client().with_options(timeout=remaining)
-        try:
-            resp = await client.messages.create(
-                model=MODEL,
-                max_tokens=MAX_TOKENS,
-                system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
-                messages=[{"role": "user", "content": user}],
-                output_config={"effort": EFFORT},
-            )
-        except anthropic.APIError as e:  # auth, billing, rate limit, timeout: retrying here does not help
-            log.error("LLM call failed: %s", type(e).__name__)
-            raise CompileFailed(type(e).__name__) from e
-        if resp.stop_reason in ("max_tokens", "refusal"):
-            raise ValueError(f"stop_reason {resp.stop_reason}")
-        out = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
-        return _parse_json(out)
-    finally:
-        sem.release()
+class _Unavailable(Exception):
+    """Provider is rate-limited or down: try the next one in the chain."""
 
 
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = os.environ.get("NW_GROQ_MODEL", "openai/gpt-oss-120b")
-GROQ_REASONING = os.environ.get("NW_GROQ_REASONING", "medium")
-_groq_client = None
+OPENAI_COMPAT = {
+    "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY"),
+    "openrouter": ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
+    "deepseek": ("https://api.deepseek.com/chat/completions", "DEEPSEEK_API_KEY"),
+}
+DEFAULT_CHAIN = ("groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b,"
+                 "openrouter:meta/muse-ember-1.1:free")
+CHAIN = [tuple(x.strip().split(":", 1)) for x in os.environ.get("NW_CHAIN", DEFAULT_CHAIN).split(",") if ":" in x]
+COOLDOWN_S = float(os.environ.get("NW_COOLDOWN_S", "20"))
+REASONING = os.environ.get("NW_REASONING", "low")
+_cooldown_until: dict[tuple, float] = {}
+_http = None
 
 
-async def groq_translate(text: str, deadline: float, hint: str = "") -> dict:
-    """One Groq call (OpenAI-compatible API). The timeout is the remaining request budget."""
+async def _call_openai_compat(provider: str, model: str, system: str, user: str, timeout: float) -> str:
     import httpx
 
-    global _groq_client
-    if _groq_client is None:
-        _groq_client = httpx.AsyncClient()
+    global _http
+    if _http is None:
+        _http = httpx.AsyncClient()
+    url, key_env = OPENAI_COMPAT[provider]
+    key = os.environ.get(key_env)
+    if not key:
+        raise _Unavailable(f"{key_env} not set")
+    payload: dict = {
+        "model": model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "temperature": 0,
+        "max_tokens": MAX_TOKENS,
+    }
+    if provider == "groq":
+        payload["response_format"] = {"type": "json_object"}
+        if model.startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = REASONING
+    try:
+        r = await _http.post(url, json=payload, timeout=timeout, headers={"Authorization": f"Bearer {key}"})
+    except httpx.TimeoutException as e:
+        raise CompileFailed("timeout") from e
+    except httpx.HTTPError as e:
+        raise _Unavailable(type(e).__name__) from e
+    if r.status_code in (402, 403, 429) or r.status_code >= 500:
+        raise _Unavailable(f"HTTP {r.status_code}")
+    if r.status_code != 200:
+        raise ValueError(f"HTTP {r.status_code}")
+    choice = r.json()["choices"][0]
+    if choice.get("finish_reason") == "length":
+        raise ValueError("truncated")
+    return choice["message"]["content"] or ""
+
+
+async def _call_anthropic(model: str, system: str, user: str, timeout: float) -> str:
+    import anthropic
+
+    client = _get_client().with_options(timeout=timeout)
+    try:
+        resp = await client.messages.create(
+            model=model,
+            max_tokens=MAX_TOKENS,
+            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            messages=[{"role": "user", "content": user}],
+            output_config={"effort": EFFORT},
+        )
+    except anthropic.APITimeoutError as e:
+        raise CompileFailed("timeout") from e
+    except anthropic.APIError as e:  # billing, auth, rate limit, overload
+        raise _Unavailable(type(e).__name__) from e
+    if resp.stop_reason in ("max_tokens", "refusal"):
+        raise ValueError(f"stop_reason {resp.stop_reason}")
+    return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+
+
+async def chain_call(system: str, user: str, deadline: float) -> Any:
+    """Try each provider in NW_CHAIN; a rate-limited one is skipped for COOLDOWN_S."""
     sem = _get_sem()
     remaining = deadline - time.monotonic()
     if remaining <= 0.2:
         raise CompileFailed("no budget")
     await asyncio.wait_for(sem.acquire(), timeout=remaining)
     try:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.2:
-            raise CompileFailed("no budget")
-        user = f"<rule_text>{text}</rule_text>"
-        if hint:
-            user += f"\n\nYour previous answer had a problem: {hint}. Fix it and output only the JSON object."
-        payload: dict = {
-            "model": GROQ_MODEL,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}],
-            "temperature": 0,
-            "max_completion_tokens": MAX_TOKENS,
-            "response_format": {"type": "json_object"},
-        }
-        if GROQ_MODEL.startswith("openai/gpt-oss"):
-            payload["reasoning_effort"] = GROQ_REASONING
-        try:
-            r = await _groq_client.post(
-                GROQ_URL, json=payload, timeout=remaining,
-                headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
-            )
-        except (httpx.HTTPError, KeyError) as e:
-            log.error("Groq call failed: %s", type(e).__name__)
-            raise CompileFailed(type(e).__name__) from e
-        if r.status_code != 200:
-            log.error("Groq HTTP %s", r.status_code)
-            if r.status_code == 400:  # e.g. JSON mode validation failure: worth a retry
-                raise ValueError("groq 400")
-            raise CompileFailed(f"groq {r.status_code}")
-        choice = r.json()["choices"][0]
-        if choice.get("finish_reason") == "length":
-            raise ValueError("truncated")
-        return _parse_json(choice["message"]["content"] or "")
+        tried = 0
+        for prov in CHAIN:
+            if _cooldown_until.get(prov, 0) > time.monotonic():
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.3:
+                break
+            tried += 1
+            provider, model = prov
+            try:
+                if provider == "anthropic":
+                    out = await _call_anthropic(model, system, user, remaining)
+                else:
+                    out = await _call_openai_compat(provider, model, system, user, remaining)
+            except _Unavailable as e:
+                log.warning("provider %s:%s unavailable (%s); trying next", provider, model, e)
+                _cooldown_until[prov] = time.monotonic() + COOLDOWN_S
+                continue
+            return _parse_json(out)
+        raise CompileFailed(f"no provider available (tried {tried})")
     finally:
         sem.release()
+
+
+def _user_single(text: str, hint: str) -> str:
+    user = f"<rule_text>{text}</rule_text>"
+    if hint:
+        user += f"\n\nYour previous answer had a problem: {hint}. Fix it and output only the JSON object."
+    return user
+
+
+async def llm_translate(text: str, deadline: float, hint: str = "") -> dict:
+    return await chain_call(SYSTEM_PROMPT, _user_single(text, hint), deadline)
+
+
+BATCH_NOTE = (
+    "\n\nBATCH MODE: you will get several rules, each in <rule_text id=\"N\">. Translate each one independently. "
+    'Output exactly one JSON object: {"rules": [{"id": N, "when": ..., "then": {...}, "stop": ...}, ...]} '
+    "with one entry per rule, same ids."
+)
+
+
+async def llm_translate_batch(texts: list[str], deadline: float) -> list[Any]:
+    user = "\n".join(f'<rule_text id="{i}">{t}</rule_text>' for i, t in enumerate(texts))
+    out = await chain_call(SYSTEM_PROMPT + BATCH_NOTE, user, deadline)
+    items = out.get("rules") if isinstance(out, dict) else out
+    res: list[Any] = [None] * len(texts)
+    if isinstance(items, list):
+        for pos, it in enumerate(items):
+            if not isinstance(it, dict):
+                continue
+            i = it.get("id", pos)
+            if isinstance(i, str) and i.isdigit():
+                i = int(i)
+            if isinstance(i, int) and 0 <= i < len(texts) and res[i] is None:
+                res[i] = it
+    return res
 
 
 PROVIDER = os.environ.get("NW_PROVIDER", "groq")
-if PROVIDER == "groq":
-    MODEL = GROQ_MODEL  # part of the cache key
+if PROVIDER == "anthropic":
+    CHAIN = [("anthropic", MODEL)] + [c for c in CHAIN if c[0] != "anthropic"]
+MODEL = "|".join(f"{p}:{m}" for p, m in CHAIN)  # part of the cache key
 
 # Replaceable for tests: async (text, deadline, hint) -> {"when","then","stop"}
 Translator = Callable[[str, float, str], Awaitable[dict]]
-translator: Translator = groq_translate if PROVIDER == "groq" else llm_translate
+translator: Translator = llm_translate
+# async (texts, deadline) -> list of raw answers (None where missing); None disables batching
+batch_translator: Optional[Callable[[list, float], Awaitable[list]]] = llm_translate_batch
 
 # --------------------------------------------------------------------------- per-text compile + cache
 _cache: dict[str, dict] = {}
@@ -384,6 +438,33 @@ def default_only(ruleset: Any) -> CompiledRuleset:
     return CompiledRuleset(None, "APPROVE", "NONE")
 
 
+async def _prefill_batch(texts: list[str], deadline: float) -> None:
+    """Translate all uncached texts in ONE call and cache the clean answers.
+    Anything missing or doubtful is left to the per-rule path (which retries)."""
+    todo = []
+    for t in dict.fromkeys(texts):
+        k = _cache_key(t)
+        if k not in _cache and k not in _inflight:
+            todo.append(t)
+    if len(todo) < 2 or batch_translator is None:
+        return
+    try:
+        answers = await batch_translator(todo, deadline)
+    except Exception as e:  # fall back to per-rule calls
+        log.warning("batch compile failed: %s", type(e).__name__)
+        return
+    for t, raw in zip(todo, answers):
+        if raw is None:
+            continue
+        try:
+            merged = _merge(t, raw)
+        except Exception:
+            continue
+        if _unknown_names(merged["when"]) or _number_mismatch(t, merged["when"]):
+            continue
+        _cache[_cache_key(t)] = merged
+
+
 async def compile_ruleset(ruleset: Any, deadline: float) -> CompiledRuleset:
     if not _shape_ok(ruleset):
         raise CompileFailed("ruleset shape")
@@ -391,6 +472,7 @@ async def compile_ruleset(ruleset: Any, deadline: float) -> CompiledRuleset:
     if len(enabled) > MAX_RULES or any(len(r["text"]) > MAX_TEXT for r in enabled):
         raise CompileFailed("ruleset too large")
     enabled.sort(key=lambda r: (r["priority"], r["id"]))
+    await _prefill_batch([r["text"] for r in enabled], deadline)
     try:
         results = await asyncio.gather(*(compile_text(r["text"], deadline) for r in enabled))
     except CompileFailed:

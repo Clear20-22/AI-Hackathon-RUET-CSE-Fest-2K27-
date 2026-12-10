@@ -32,6 +32,7 @@ def stub(monkeypatch):
         return {"when": json.loads(json.dumps(when)), "then": {"decision": d, "reason": r, "freeze": fr}, "stop": st}
 
     monkeypatch.setattr(compiler, "translator", fake)
+    monkeypatch.setattr(compiler, "batch_translator", None)
     compiler._cache.clear()
     return calls
 
