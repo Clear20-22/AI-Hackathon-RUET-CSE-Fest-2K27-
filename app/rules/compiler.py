@@ -186,8 +186,11 @@ OPENAI_COMPAT = {
     "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY"),
     "openrouter": ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
     "deepseek": ("https://api.deepseek.com/chat/completions", "DEEPSEEK_API_KEY"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY"),
+    "mistral": ("https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY"),
+    "cerebras": ("https://api.cerebras.ai/v1/chat/completions", "CEREBRAS_API_KEY"),
 }
-DEFAULT_CHAIN = ("groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b,"
+DEFAULT_CHAIN = ("gemini:gemini-3.5-flash,groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b,"
                  "openrouter:meta/muse-ember-1.1:free,deepseek:deepseek-flash,anthropic:claude-opus-5-5")
 ATTEMPT_TIMEOUT = float(os.environ.get("NW_ATTEMPT_TIMEOUT", "5.0"))  # cap per provider attempt
 CHAIN = [tuple(x.strip().split(":", 1)) for x in os.environ.get("NW_CHAIN", DEFAULT_CHAIN).split(",") if ":" in x]
@@ -213,8 +216,10 @@ async def _call_openai_compat(provider: str, model: str, system: str, user: str,
         "temperature": 0,
         "max_tokens": MAX_TOKENS,
     }
-    if provider == "groq":
+    if provider in ("groq", "gemini", "mistral"):
         payload["response_format"] = {"type": "json_object"}
+    if provider == "gemini":
+        payload["reasoning_effort"] = REASONING
         if model.startswith("openai/gpt-oss"):
             payload["reasoning_effort"] = REASONING
     try:

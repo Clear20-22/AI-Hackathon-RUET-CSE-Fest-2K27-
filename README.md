@@ -52,8 +52,8 @@ Run **exactly one worker**: all state is in memory, in one process.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NW_CHAIN` | Groq ×3 → OpenRouter → DeepSeek → Claude | providers tried in order (`provider:model`, comma-separated); a rate-limited or out-of-credit one is skipped and the next is used |
-| `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` | – | keys for the providers in the chain; a missing key just skips that provider |
+| `NW_CHAIN` | Gemini → Groq ×3 → OpenRouter → DeepSeek → Claude | providers tried in order (`provider:model`, comma-separated); a rate-limited or out-of-credit one is skipped and the next is used |
+| `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `MISTRAL_API_KEY`, `CEREBRAS_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` | – | keys for the providers in the chain; a missing key just skips that provider |
 | `NW_ATTEMPT_TIMEOUT` | `5.0` | seconds one provider attempt may take before trying the next |
 | `NW_COOLDOWN_S` | `20` | how long a rate-limited provider is skipped when it sends no `Retry-After` |
 | `NW_REQUEST_BUDGET` | `7.5` | seconds each request may take end to end |
@@ -76,7 +76,7 @@ Python, FastAPI, uvicorn, asyncio, the Anthropic Python SDK, Groq, OpenRouter an
 
 ## AI tools used
 
-- **Groq, OpenRouter, DeepSeek and Claude APIs** (a failover chain, `NW_CHAIN`) — at runtime, to compile each
+- **Gemini, Groq, OpenRouter, DeepSeek and Claude APIs** (a failover chain, `NW_CHAIN`) — at runtime, to compile each
   English rule text into the rule AST.
 - **Claude Code** — AI coding assistant used by the team for planning, writing code and tests during the event.
 
