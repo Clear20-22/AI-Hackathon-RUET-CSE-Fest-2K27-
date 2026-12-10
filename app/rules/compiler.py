@@ -192,7 +192,8 @@ OPENAI_COMPAT = {
 }
 DEFAULT_CHAIN = ("gemini:gemini-3.5-flash,groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b,"
                  "openrouter:meta/muse-ember-1.1:free,deepseek:deepseek-flash,anthropic:claude-opus-5-5")
-ATTEMPT_TIMEOUT = float(os.environ.get("NW_ATTEMPT_TIMEOUT", "5.0"))  # cap per provider attempt
+ATTEMPT_TIMEOUT = float(os.environ.get("NW_ATTEMPT_TIMEOUT", "6.0"))
+BATCH_SIZE = int(os.environ.get("NW_BATCH_SIZE", "5"))  # rules per LLM call; chunks run in parallel  # cap per provider attempt
 CHAIN = [tuple(x.strip().split(":", 1)) for x in os.environ.get("NW_CHAIN", DEFAULT_CHAIN).split(",") if ":" in x]
 COOLDOWN_S = float(os.environ.get("NW_COOLDOWN_S", "20"))
 REASONING = os.environ.get("NW_REASONING", "low")
@@ -426,6 +427,7 @@ async def compile_text(text: str, deadline: float) -> dict:
     if fut is None:
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
+        fut.add_done_callback(lambda f: f.cancelled() or f.exception())  # mark exceptions as retrieved
         _inflight[key] = fut
 
         async def run():
@@ -482,11 +484,16 @@ async def _prefill_batch(texts: list[str], deadline: float) -> None:
             todo.append(t)
     if len(todo) < 2 or batch_translator is None:
         return
-    try:
-        answers = await batch_translator(todo, deadline)
-    except Exception as e:  # fall back to per-rule calls
-        log.warning("batch compile failed: %s", type(e).__name__)
-        return
+    chunks = [todo[i:i + BATCH_SIZE] for i in range(0, len(todo), BATCH_SIZE)]
+
+    async def one(chunk):
+        try:
+            return await batch_translator(chunk, deadline)
+        except Exception as e:  # fall back to per-rule calls
+            log.warning("batch compile failed: %s", type(e).__name__)
+            return [None] * len(chunk)
+
+    answers = [a for res in await asyncio.gather(*(one(c) for c in chunks)) for a in res]
     for t, raw in zip(todo, answers):
         if raw is None:
             continue

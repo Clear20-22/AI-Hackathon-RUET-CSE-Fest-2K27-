@@ -54,6 +54,12 @@ How to translate (the desk always follows these conventions):
   "undefined.<short_snake_case_words>". If it names a feature family with a window the table does not
   publish (e.g. failed logins in the last 50 minutes), use the family name with that window
   (e.g. "f.failed_logins_50m"). Never round to a published window and never substitute a different feature.
+- Before using undefined.*, check every feature line: if any keyword's meaning (event types, key, window,
+  current=yes/no) fits the phrase, use that keyword. undefined.* is ONLY for things no keyword describes.
+- Pairs that differ only in whether the current event counts: f.senders_to_cp_60m (current=yes, "this transfer
+  included") vs f.payers_60m (current=no, "not counting this one", "earlier"); f.out_sum_30m_inc (current=yes)
+  vs f.out_sum_30m (current=no). "Different sending accounts ... to the same payee account" = distinct:account_id
+  keyed on counterparty.account_id.
 - "the customer's SIM was swapped N minutes ago or less" = f.mins_since_sim_swap lte N (similarly for other
   "minutes since" features).
 """

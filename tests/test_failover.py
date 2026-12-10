@@ -58,3 +58,21 @@ def test_every_provider_down_is_a_compile_failure(chain):
     install({m: compiler._Unavailable("down", cooldown=600) for m in "abcd"})
     with pytest.raises(compiler.CompileFailed):
         run(compiler.chain_call("s", "u", time.monotonic() + 5))
+
+
+def test_batch_is_split_into_chunks(monkeypatch):
+    seen = []
+
+    async def fake_batch(texts, deadline):
+        seen.append(len(texts))
+        return [{"when": {"fact": "event.amount", "op": "gte", "value": 1},
+                 "then": {"decision": "HOLD", "reason": "NONE", "freeze": False}, "stop": False} for _ in texts]
+
+    monkeypatch.setattr(compiler, "batch_translator", fake_batch)
+    monkeypatch.setattr(compiler, "BATCH_SIZE", 5)
+    compiler._cache.clear()
+    texts = [f"If the amount is 1 or more, hold it for the analysts with no fraud reason, and keep checking the rest. #{i}"
+             for i in range(12)]
+    run(compiler._prefill_batch(texts, time.monotonic() + 5))
+    assert sorted(seen) == [2, 5, 5]
+    assert all(compiler._cache_key(t) in compiler._cache for t in texts)
