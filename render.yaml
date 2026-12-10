@@ -14,5 +14,9 @@ services:
         value: groq        # provider baked in; switch to "anthropic" here if needed
       - key: GROQ_API_KEY
         sync: false        # secret: set in the dashboard
-      # - key: ANTHROPIC_API_KEY   # only needed if NW_PROVIDER=anthropic
-      #   sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false        # failover: used when the Groq models are rate-limited
+      - key: DEEPSEEK_API_KEY
+        sync: false        # failover: only works once the account has balance
+      - key: ANTHROPIC_API_KEY
+        sync: false        # failover: only works once the account has credit

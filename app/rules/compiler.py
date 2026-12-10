@@ -162,7 +162,24 @@ def _parse_json(text: str) -> Any:
 
 
 class _Unavailable(Exception):
-    """Provider is rate-limited or down: try the next one in the chain."""
+    """Provider is rate-limited, out of credit, slow or down: try the next one in the chain."""
+
+    def __init__(self, msg: str, cooldown: float | None = None):
+        super().__init__(msg)
+        self.cooldown = cooldown
+
+
+def _cooldown_from(status: int, headers) -> float:
+    """How long to skip a provider: honour Retry-After, else a default per status."""
+    ra = headers.get("retry-after") if headers is not None else None
+    try:
+        if ra is not None:
+            return min(max(float(ra), 1.0), 3600.0)
+    except ValueError:
+        pass
+    if status in (401, 402, 403):  # no credit / bad key: won't fix itself soon
+        return 600.0
+    return COOLDOWN_S
 
 
 OPENAI_COMPAT = {
@@ -171,7 +188,8 @@ OPENAI_COMPAT = {
     "deepseek": ("https://api.deepseek.com/chat/completions", "DEEPSEEK_API_KEY"),
 }
 DEFAULT_CHAIN = ("groq:openai/gpt-oss-120b,groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b,"
-                 "openrouter:meta/muse-ember-1.1:free")
+                 "openrouter:meta/muse-ember-1.1:free,deepseek:deepseek-flash,anthropic:claude-opus-5-5")
+ATTEMPT_TIMEOUT = float(os.environ.get("NW_ATTEMPT_TIMEOUT", "5.0"))  # cap per provider attempt
 CHAIN = [tuple(x.strip().split(":", 1)) for x in os.environ.get("NW_CHAIN", DEFAULT_CHAIN).split(",") if ":" in x]
 COOLDOWN_S = float(os.environ.get("NW_COOLDOWN_S", "20"))
 REASONING = os.environ.get("NW_REASONING", "low")
@@ -188,7 +206,7 @@ async def _call_openai_compat(provider: str, model: str, system: str, user: str,
     url, key_env = OPENAI_COMPAT[provider]
     key = os.environ.get(key_env)
     if not key:
-        raise _Unavailable(f"{key_env} not set")
+        raise _Unavailable(f"{key_env} not set", cooldown=3600.0)
     payload: dict = {
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -202,11 +220,11 @@ async def _call_openai_compat(provider: str, model: str, system: str, user: str,
     try:
         r = await _http.post(url, json=payload, timeout=timeout, headers={"Authorization": f"Bearer {key}"})
     except httpx.TimeoutException as e:
-        raise CompileFailed("timeout") from e
+        raise _Unavailable("timeout", cooldown=5.0) from e
     except httpx.HTTPError as e:
         raise _Unavailable(type(e).__name__) from e
-    if r.status_code in (402, 403, 429) or r.status_code >= 500:
-        raise _Unavailable(f"HTTP {r.status_code}")
+    if r.status_code in (401, 402, 403, 429) or r.status_code >= 500:
+        raise _Unavailable(f"HTTP {r.status_code}", cooldown=_cooldown_from(r.status_code, r.headers))
     if r.status_code != 200:
         raise ValueError(f"HTTP {r.status_code}")
     choice = r.json()["choices"][0]
@@ -228,8 +246,14 @@ async def _call_anthropic(model: str, system: str, user: str, timeout: float) ->
             output_config={"effort": EFFORT},
         )
     except anthropic.APITimeoutError as e:
-        raise CompileFailed("timeout") from e
-    except anthropic.APIError as e:  # billing, auth, rate limit, overload
+        raise _Unavailable("timeout", cooldown=5.0) from e
+    except anthropic.APIStatusError as e:  # billing, auth, rate limit, overload
+        st = e.status_code
+        cd = _cooldown_from(st, getattr(e.response, "headers", None))
+        if st == 400 and "credit" in str(e).lower():
+            cd = 600.0
+        raise _Unavailable(f"HTTP {st}", cooldown=cd) from e
+    except anthropic.APIError as e:
         raise _Unavailable(type(e).__name__) from e
     if resp.stop_reason in ("max_tokens", "refusal"):
         raise ValueError(f"stop_reason {resp.stop_reason}")
@@ -245,22 +269,27 @@ async def chain_call(system: str, user: str, deadline: float) -> Any:
     await asyncio.wait_for(sem.acquire(), timeout=remaining)
     try:
         tried = 0
-        for prov in CHAIN:
-            if _cooldown_until.get(prov, 0) > time.monotonic():
-                continue
+        now = time.monotonic()
+        ready = [p for p in CHAIN if _cooldown_until.get(p, 0) <= now]
+        # If everything is cooling down, still retry short (rate-limit) cooldowns, soonest first.
+        short = sorted((p for p in CHAIN if now < _cooldown_until.get(p, 0) <= now + 60),
+                       key=lambda p: _cooldown_until[p])
+        for prov in ready + short:
             remaining = deadline - time.monotonic()
             if remaining <= 0.3:
                 break
             tried += 1
             provider, model = prov
+            attempt = min(remaining, ATTEMPT_TIMEOUT)
             try:
                 if provider == "anthropic":
-                    out = await _call_anthropic(model, system, user, remaining)
+                    out = await _call_anthropic(model, system, user, attempt)
                 else:
-                    out = await _call_openai_compat(provider, model, system, user, remaining)
+                    out = await _call_openai_compat(provider, model, system, user, attempt)
             except _Unavailable as e:
-                log.warning("provider %s:%s unavailable (%s); trying next", provider, model, e)
-                _cooldown_until[prov] = time.monotonic() + COOLDOWN_S
+                cd = e.cooldown if e.cooldown is not None else COOLDOWN_S
+                log.warning("provider %s:%s unavailable (%s); skip %.0fs, trying next", provider, model, e, cd)
+                _cooldown_until[prov] = time.monotonic() + cd
                 continue
             return _parse_json(out)
         raise CompileFailed(f"no provider available (tried {tried})")

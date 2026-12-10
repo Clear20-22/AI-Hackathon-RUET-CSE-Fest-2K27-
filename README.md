@@ -52,12 +52,10 @@ Run **exactly one worker**: all state is in memory, in one process.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NW_PROVIDER` | `anthropic` | rule compiler backend: `anthropic` (Claude) or `groq` |
-| `ANTHROPIC_API_KEY` | – | Claude API key (when `NW_PROVIDER=anthropic`) |
-| `GROQ_API_KEY` | – | Groq API key (when `NW_PROVIDER=groq`) |
-| `NW_GROQ_MODEL` | `openai/gpt-oss-120b` | model used on Groq |
-| `NW_MODEL` | `claude-opus-5-5` | model used by the rule compiler |
-| `NW_EFFORT` | `low` | effort level for the compiler call |
+| `NW_CHAIN` | Groq ×3 → OpenRouter → DeepSeek → Claude | providers tried in order (`provider:model`, comma-separated); a rate-limited or out-of-credit one is skipped and the next is used |
+| `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` | – | keys for the providers in the chain; a missing key just skips that provider |
+| `NW_ATTEMPT_TIMEOUT` | `5.0` | seconds one provider attempt may take before trying the next |
+| `NW_COOLDOWN_S` | `20` | how long a rate-limited provider is skipped when it sends no `Retry-After` |
 | `NW_REQUEST_BUDGET` | `7.5` | seconds each request may take end to end |
 | `NW_MAX_SESSIONS` / `NW_MAX_PENDING` | `5000` / `1000` | operational caps |
 | `NW_MAX_BODY` | `262144` | request body limit in bytes |
@@ -74,12 +72,12 @@ the pipeline, features and sequencer. The replay tool against a running server e
 
 ## Tech stack
 
-Python, FastAPI, uvicorn, asyncio, the Anthropic Python SDK, the Groq API (over HTTPX). State is in memory.
+Python, FastAPI, uvicorn, asyncio, the Anthropic Python SDK, Groq, OpenRouter and DeepSeek APIs (over HTTPX). State is in memory.
 
 ## AI tools used
 
-- **Claude API (Anthropic)** or **Groq API** (selected with `NW_PROVIDER`) — at runtime, to compile each English
-  rule text into the rule AST.
+- **Groq, OpenRouter, DeepSeek and Claude APIs** (a failover chain, `NW_CHAIN`) — at runtime, to compile each
+  English rule text into the rule AST.
 - **Claude Code** — AI coding assistant used by the team for planning, writing code and tests during the event.
 
 ## Credits
