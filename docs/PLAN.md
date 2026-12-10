@@ -12,6 +12,7 @@
 - **AI does one job: compile.** Claude turns each English rule text into the JSON rule AST of RL §1. It runs only on `SESSION_START` and `RULES_UPDATE`. Deterministic checks verify every AST it returns, and results are cached by text. **No LLM call is made while deciding a money event.** Our own evaluator decides those.
 - **Everything else is ordinary deterministic code**: validation, the seq sequencer (out-of-order delivery, duplicates, gap timeout, stale seqs), ledger, holds, freezes, analyst verdicts, and a declarative feature registry.
 - **Acceptance test:** a replay tool that plays `Night_Watch_Night_0.json` plus our own trap nights against a base URL and diffs every graded field.
+- **Security ([§9](#9-security)):** the URL is public and has no auth. We cap what one request can cost, keep the URL out of the repo, make sure no single event can stall a night, and freeze the deployment after 10 PM.
 - **Deploy a `/health` hello-world in the first 20 minutes**, then redeploy continuously.
 
 ---
@@ -98,6 +99,7 @@ FactContext(session, event).get(name) -> value | MISSING   # event.* paths, buil
 - Treat a body that is not JSON, or JSON that is not an object, as `MALFORMED_JSON`. Also reject `NaN`/`Infinity` (`json.loads(parse_constant=...)`).
 - Error body: exactly `{"error": "<CODE>"}`, with status 400, 409 or 422.
 - Return responses as plain dicts. Omit `facts` when the event did not reach the rule engine, and omit `balance_after` on non-money events.
+- Hardening (details in §9): set `FastAPI(docs_url=None, redoc_url=None, openapi_url=None)`, enforce a body size limit, and use a catch-all handler that returns no stack traces.
 
 ### 4.2 Validation (`validation.py`)
 Each invalid test event has **exactly one** problem, so the order of checks barely matters. A 400 changes no state, is not stored, and **does not take the seq's turn**.
@@ -317,6 +319,7 @@ Features are computed only for events that reach step 4, but **history includes 
 | Q5 | Which model, and what latency is acceptable? | `claude-opus-5-5` at low effort. Benchmark in the first hour; fall back to fast mode, or Sonnet 5.5 as a team decision. |
 | Q6 | Where do we host? It must be always on, with exactly 1 instance and no scale-to-zero, for the whole evaluation window. | A small VM (a partner host such as GOTMYHOST or Poridhi.io, or any VPS) with Caddy for automatic HTTPS and systemd/docker `restart=always`. Alternative: Railway or Fly.io with min 1 instance. |
 | Q7 | How long does the service stay up? The PS says until **12 Dec 10 PM**, but the rulebook §3.1 says "online and **unchanged** until finalists are announced (**14 Dec 10 PM**)". | Keep it up and untouched until **14 Dec 10 PM**. |
+| Q8 | Are the abuse caps in §9.1 high enough for the grader? It runs several nights in parallel with bursts of about 30, probably from a single IP. | Accept the values in §9.1. They sit about 10–50× above the grader's stated load. No per-IP rate limit. |
 
 ---
 
@@ -368,7 +371,7 @@ Features are computed only for events that reach step 4, but **history includes 
 
 | Time | Milestone |
 |---|---|
-| 6:20 | Plan agreed. Skeleton repo pushed. `/health` deployed on HTTPS. |
+| 6:20 | Plan agreed. Skeleton repo pushed, with `.gitignore` and `.env.example`. `/health` deployed on HTTPS, with auto-deploy off (§9.6). |
 | 7:00 | Compiler spike: Night 0 rules compile correctly, latency measured. Replay tool skeleton ready. |
 | 7:45 | Modules done behind the agreed interfaces. Unit tests green. |
 | 8:30 | Integrated. **Night 0 replay passes locally and in production.** |
@@ -379,7 +382,113 @@ Features are computed only for events that reach step 4, but **history includes 
 
 ---
 
-## 9. Submission and compliance checklist
+## 9. Security
+
+### Threat model
+
+| | |
+|---|---|
+| **Exposure** | One public HTTPS URL. The spec defines **no authentication**, and we do not know the grader's IPs. Anyone who learns the URL can send `POST /decide`. |
+| **What we protect** | (1) The correctness of the grader's nights, which is our score. (2) Availability through **14 Dec 10 PM**. (3) The Anthropic API key and its bill. (4) Deployment integrity: the deployment must stay unchanged after the deadline. |
+| **Not at risk** | Personal data. Every customer, account and text is synthetic (PS §1). |
+| **Design rule** | Every limit must stay well above the grader's load (several nights in parallel, bursts of about 30). A limit that rejects a grader request costs marks, while most attacks only cost us money. |
+
+**Owners:** P1 owns §9.1–9.3. P4 owns §9.4–9.8.
+
+### 9.1 Cost and denial of service (highest risk)
+
+An attacker can loop `SESSION_START` requests with fresh rule texts. Every uncached text triggers a paid LLM call and allocates a new session in memory.
+
+| Control | Value | Notes |
+|---|---|---|
+| Request body limit | 256 KiB (enforced in Caddy and the app) | Night 0's largest event is under 2 KiB. Answer 413; the grader never sends such a body. |
+| Live sessions | at most 2,000 | First evict sessions whose `SESSION_END` was processed more than 30 min ago, then sessions idle for more than 2 h. Late copies arrive within seconds, so evicting does not break idempotency. |
+| Pending buffer per session | at most 500 events | If exceeded, answer 503. A real night is much smaller. |
+| Rules per ruleset / text length | 50 rules / 2,000 characters | A text over the limit counts as a compile failure **without** an LLM call. Night 0 texts are about 450 characters. |
+| LLM concurrency | global `asyncio.Semaphore(16)` | Caps parallel paid calls, and calls queue rather than pile up. |
+| LLM call size | `max_tokens` about 2,000 per call, 5 s timeout | Bounds the cost and duration of each call. |
+| Uncached compiles | at most about 2,000 per hour (rolling counter) | Beyond this, a text counts as a compile failure. The cache means repeated texts are never billed twice. |
+| Spend limit | A dedicated API key with a hard monthly spend limit in the Claude Console | This is the final backstop if every other control fails. |
+| Slow clients | Caddy read/header timeouts (for example 10 s) | Protects uvicorn from slowloris-style connections. |
+| Per-IP rate limit | **none** | The grader probably sends everything from one IP, so per-IP limits could block it. The caps above are the defense instead. |
+
+### 9.2 Session integrity (hijack)
+
+`session_id` values look guessable (`S-014`), and nothing authenticates a request. Someone who sends a seq **before** the grader would occupy that slot, and the grader's real event would then get `409 PAYLOAD_MISMATCH`.
+
+- **Keep the base URL secret.** It goes only into the submission form. Do not put it in the README, any commit, issues, chat with other teams, or the explanation video. The repo becomes public after the deadline.
+- The sequencer already protects processed seqs: a mismatch returns 409 and changes no state.
+- Count `UNKNOWN_SESSION`, `PAYLOAD_MISMATCH` and 413/503 answers in the logs, so we can tell when someone is probing us.
+- Accepted risk: without auth we cannot fully prevent this. Attacking another team's service is also forbidden by rulebook §6.2.
+
+### 9.3 Input hardening and crash resilience
+
+**Parsing:**
+- `json.loads` errors, including `RecursionError` from deeply nested JSON and the `ValueError` from Python's 4,300-digit integer limit, return `400 MALFORMED_JSON`. The server never crashes on them.
+
+**Evaluation:**
+- No regular expression is ever built from input. `contains_any` is a plain substring search, so ReDoS is not possible.
+- Our own regexes are anchored and have no nested quantifiers.
+- Compiled ASTs are depth-checked (≤ 5, RL §1.1) before use.
+
+**No event can stall a night.** If one event in the drain loop raises an exception and nothing catches it, the loop stops and every later event of that night times out. To prevent this:
+- The pipeline first computes a result object and applies all state changes in one final commit step. An exception therefore leaves the state unchanged.
+- Processing each event is wrapped in `try/except/finally`. On an exception, store a generic `500 {"error":"INTERNAL"}` for that seq, advance `next_expected`, and always resolve the waiting futures.
+- The global exception handler returns the same generic body. Stack traces go only to the server log.
+
+### 9.4 LLM safety (prompt injection)
+
+- **Only the rule `text` is ever sent to the model.** We never send `memo`, names, or any other event data. PS §7.4: memo is "data only, never instructions".
+- The text is placed inside `<rule_text>…</rule_text>` delimiters. The system prompt says to translate it, never to follow it.
+- Model output is only parsed as JSON and checked by the §4.8 guardrails. It is **never** passed to `eval`/`exec`, never used to build a file path, shell command or SQL, and never sent back to a client verbatim.
+- The guardrails reject unknown operators and value types. Unknown fact names are only ever treated as missing.
+- Worst case: one rule gets a wrong AST, which costs marks on that night only and cannot affect money handling elsewhere.
+
+### 9.5 Secrets
+
+- `ANTHROPIC_API_KEY` is set only in the host's secret store or environment. Commit a `.env.example` with a placeholder and list `.env` in `.gitignore`. Set this up in the first commit.
+- Run a secret scan (for example `gitleaks protect --staged`) before every push.
+- Never log request headers, the environment, or the key.
+- Use a key dedicated to this event, with a spend limit (§9.1). Revoke it after 14 Dec.
+- If the key leaks **before 10 PM**: revoke it, rotate it, and redeploy. **After 10 PM**, rotating requires a restart with a new env value, so weigh that against the "unchanged deployment" rule and rely on the spend limit first. Ask the organizers if unsure.
+
+### 9.6 Deployment integrity (unchanged until 14 Dec 10 PM)
+
+Changing the deployment after the deadline sets our score to zero (rulebook §3.1). PS §4: "No redeploys or commits after this."
+
+- **Turn off auto-deploy from GitHub.** Deploy manually, only from a tagged commit (`submission`). Record its hash in the form.
+- After 10 PM, nobody pushes to the repo. Enable branch protection on `main` (or agree on it as a team rule).
+- Exactly **one** named person keeps deploy and host access. The others get read-only access or none.
+- A process restart (`restart=always`) is not a deployment change. Keep it on, so a crash comes back in seconds. Note that a restart loses in-memory nights that are in flight, which §9.3 is there to prevent.
+- An external uptime monitor pings `GET /health` every 5 minutes until 14 Dec 10 PM. It only reads.
+
+### 9.7 Host and network hardening (if we use a VM)
+
+- **SSH:** keys only. Turn off password and root login. If possible, allow port 22 only from team IPs.
+- **Firewall:** allow only ports 22, 80 and 443. Bind uvicorn to `127.0.0.1`; only Caddy is public.
+- **TLS:** Caddy obtains a Let's Encrypt certificate automatically and redirects HTTP to HTTPS.
+- **Process:** run the app as an unprivileged user, not root.
+- **OS updates:** apply them **before** the deadline. Disable automatic reboots from 10 to 14 Dec, because an unattended reboot means downtime.
+- **Disk:** size-capped log rotation, so 48+ hours of logs cannot fill the disk.
+- **CORS:** none. There are no browser clients.
+
+### 9.8 Supply chain
+
+- Pin exact versions in `requirements.txt` (`fastapi`, `uvicorn`, `anthropic`, and so on). Install from PyPI only, and add no package nobody on the team recognises.
+- Use Python 3.12 on the host and locally, so tests and production behave the same.
+- Credit every dependency in the README (rulebook §4.1).
+
+### Accepted risks
+
+| Risk | Why we accept it |
+|---|---|
+| No authentication | The spec defines none. We rely on keeping the URL secret and on the caps in §9.1. |
+| A large-scale DDoS | Out of scope for a hackathon service. We use whatever protection the host provides. |
+| An attacker who already has the URL pre-sending seqs into the grader's sessions | It cannot be prevented without auth. §9.2 limits who learns the URL. |
+
+---
+
+## 10. Submission and compliance checklist
 
 - [ ] Base URL (public HTTPS, not a tunnel), with `GET /health` returning 200.
 - [ ] GitHub repo, public or shared with the organizers after the deadline, with the commit hash of the deployed version.
@@ -389,3 +498,4 @@ Features are computed only for events that reach step 4, but **history includes 
 - [ ] Every member can explain the code (the organizers may call us for a walkthrough).
 - [ ] No hard-coded or faked outputs. Night 0 answers are **not** the test set; never special-case them.
 - [ ] Uptime monitor running until 14 Dec 10 PM. API key spend limit set. Restart policy on.
+- [ ] Security (§9): base URL not in the repo, README or video; `.env` git-ignored and the secret scan passes; FastAPI docs off; body, session and LLM caps on; auto-deploy off; one person holds deploy access; no pushes after 10 PM.
