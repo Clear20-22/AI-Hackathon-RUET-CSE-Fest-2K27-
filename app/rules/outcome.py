@@ -12,7 +12,9 @@ from typing import Optional
 _QUOTED = re.compile(r'"[^"]*"|“[^”]*”')
 _DECISION = {
     "APPROVE": re.compile(r"\bapprov(?:e|es|ed|ing)\b"),
-    "HOLD": re.compile(r"\bhold(?:s|ing)?\b|\bheld\b"),
+    # "hold" only as the outcome verb ("hold it", "put it on hold", "for the analysts"),
+    # never a condition verb like "both of these hold:".
+    "HOLD": re.compile(r"\bhold(?:s|ing)?\s+(?:it|this|the|them)\b|\bon\s+hold\b|\bheld\s+for\b|\bfor\s+(?:the\s+)?analysts?\b"),
     "DECLINE": re.compile(r"\bdeclin(?:e|es|ed|ing)\b"),
 }
 _REASON = {
