@@ -1,6 +1,6 @@
 # Night Watch: end-to-end build plan (Mission 01)
 
-**Status:** draft **v2**. It folds in Mehedi's review ([Mehedi_Comments.md](Mehedi_Comments.md), items C01–C16). [§11](#11-review-log) shows where each review item landed. The four of us finalize this together before coding starts.
+**Status:** draft **v2**. It folds in Mehedi's review (items C01–C16). The review file was removed once every item was resolved; it stays in git history at commit `b9fb644` (`docs/Mehedi_Comments.md`). [§11](#11-review-log) shows where each review item landed. The four of us finalize this together before coding starts.
 **Hard deadline:** submissions lock **10:00 PM BST, 10 Dec 2026**.
 
 **Sources:**
@@ -721,7 +721,7 @@ Changing the deployment after the deadline sets the score to zero (Rulebook §3.
 
 ## 11. Review log
 
-Mehedi's review ([Mehedi_Comments.md](Mehedi_Comments.md)) and what changed in v2:
+Mehedi's review (all items resolved; the original is in git history at commit `b9fb644`, `docs/Mehedi_Comments.md`) and what changed in v2:
 
 | Item | Topic | Result | Where |
 |---|---|---|---|
