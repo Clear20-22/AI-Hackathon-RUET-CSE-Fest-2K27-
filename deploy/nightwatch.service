@@ -1,0 +1,16 @@
+# systemd unit for a VM. Install to /etc/systemd/system/nightwatch.service
+[Unit]
+Description=Night Watch
+After=network-online.target
+
+[Service]
+User=nw
+WorkingDirectory=/srv/nightwatch
+EnvironmentFile=/srv/nightwatch/.env
+ExecStart=/srv/nightwatch/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
+Restart=always
+RestartSec=1
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

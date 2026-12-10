@@ -1,0 +1,18 @@
+# Render Blueprint. The service name becomes part of the public URL: pick an unguessable one
+# in the dashboard (PLAN §9.2 - keep the base URL secret).
+services:
+  - type: web
+    name: nw-service
+    runtime: docker
+    plan: starter          # paid instance: the free plan sleeps, which would fail the grader
+    region: singapore
+    numInstances: 1        # all state is in memory: exactly one instance
+    autoDeploy: false      # PLAN §9.6: deploy by hand only; nothing may change after 10 PM
+    healthCheckPath: /health
+    envVars:
+      - key: NW_PROVIDER
+        sync: false        # "groq" or "anthropic", set in the dashboard
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false

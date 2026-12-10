@@ -1,0 +1,7 @@
+# Replace the domain with the real one on the host only. Never commit the real base URL.
+your-domain.example {
+	request_body {
+		max_size 256KB
+	}
+	reverse_proxy 127.0.0.1:8000
+}
