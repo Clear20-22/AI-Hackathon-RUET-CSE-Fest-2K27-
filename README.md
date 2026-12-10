@@ -52,7 +52,10 @@ Run **exactly one worker**: all state is in memory, in one process.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | – | Claude API key (required for compiling rules) |
+| `NW_PROVIDER` | `anthropic` | rule compiler backend: `anthropic` (Claude) or `groq` |
+| `ANTHROPIC_API_KEY` | – | Claude API key (when `NW_PROVIDER=anthropic`) |
+| `GROQ_API_KEY` | – | Groq API key (when `NW_PROVIDER=groq`) |
+| `NW_GROQ_MODEL` | `openai/gpt-oss-120b` | model used on Groq |
 | `NW_MODEL` | `claude-opus-5-5` | model used by the rule compiler |
 | `NW_EFFORT` | `low` | effort level for the compiler call |
 | `NW_REQUEST_BUDGET` | `7.5` | seconds each request may take end to end |
@@ -71,11 +74,12 @@ the pipeline, features and sequencer. The replay tool against a running server e
 
 ## Tech stack
 
-Python, FastAPI, uvicorn, asyncio, the Anthropic Python SDK. State is in memory.
+Python, FastAPI, uvicorn, asyncio, the Anthropic Python SDK, the Groq API (over HTTPX). State is in memory.
 
 ## AI tools used
 
-- **Claude API (Anthropic)** — at runtime, to compile each English rule text into the rule AST.
+- **Claude API (Anthropic)** or **Groq API** (selected with `NW_PROVIDER`) — at runtime, to compile each English
+  rule text into the rule AST.
 - **Claude Code** — AI coding assistant used by the team for planning, writing code and tests during the event.
 
 ## Credits

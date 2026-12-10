@@ -197,9 +197,68 @@ async def llm_translate(text: str, deadline: float, hint: str = "") -> dict:
         sem.release()
 
 
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL = os.environ.get("NW_GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_REASONING = os.environ.get("NW_GROQ_REASONING", "medium")
+_groq_client = None
+
+
+async def groq_translate(text: str, deadline: float, hint: str = "") -> dict:
+    """One Groq call (OpenAI-compatible API). The timeout is the remaining request budget."""
+    import httpx
+
+    global _groq_client
+    if _groq_client is None:
+        _groq_client = httpx.AsyncClient()
+    sem = _get_sem()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.2:
+        raise CompileFailed("no budget")
+    await asyncio.wait_for(sem.acquire(), timeout=remaining)
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.2:
+            raise CompileFailed("no budget")
+        user = f"<rule_text>{text}</rule_text>"
+        if hint:
+            user += f"\n\nYour previous answer had a problem: {hint}. Fix it and output only the JSON object."
+        payload: dict = {
+            "model": GROQ_MODEL,
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}],
+            "temperature": 0,
+            "max_completion_tokens": MAX_TOKENS,
+            "response_format": {"type": "json_object"},
+        }
+        if GROQ_MODEL.startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = GROQ_REASONING
+        try:
+            r = await _groq_client.post(
+                GROQ_URL, json=payload, timeout=remaining,
+                headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
+            )
+        except (httpx.HTTPError, KeyError) as e:
+            log.error("Groq call failed: %s", type(e).__name__)
+            raise CompileFailed(type(e).__name__) from e
+        if r.status_code != 200:
+            log.error("Groq HTTP %s", r.status_code)
+            if r.status_code == 400:  # e.g. JSON mode validation failure: worth a retry
+                raise ValueError("groq 400")
+            raise CompileFailed(f"groq {r.status_code}")
+        choice = r.json()["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise ValueError("truncated")
+        return _parse_json(choice["message"]["content"] or "")
+    finally:
+        sem.release()
+
+
+PROVIDER = os.environ.get("NW_PROVIDER", "anthropic")
+if PROVIDER == "groq":
+    MODEL = GROQ_MODEL  # part of the cache key
+
 # Replaceable for tests: async (text, deadline, hint) -> {"when","then","stop"}
 Translator = Callable[[str, float, str], Awaitable[dict]]
-translator: Translator = llm_translate
+translator: Translator = groq_translate if PROVIDER == "groq" else llm_translate
 
 # --------------------------------------------------------------------------- per-text compile + cache
 _cache: dict[str, dict] = {}
