@@ -252,7 +252,7 @@ async def groq_translate(text: str, deadline: float, hint: str = "") -> dict:
         sem.release()
 
 
-PROVIDER = os.environ.get("NW_PROVIDER", "anthropic")
+PROVIDER = os.environ.get("NW_PROVIDER", "groq")
 if PROVIDER == "groq":
     MODEL = GROQ_MODEL  # part of the cache key
 

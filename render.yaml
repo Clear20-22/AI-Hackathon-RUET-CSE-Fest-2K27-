@@ -11,8 +11,8 @@ services:
     healthCheckPath: /health
     envVars:
       - key: NW_PROVIDER
-        sync: false        # "groq" or "anthropic", set in the dashboard
+        value: groq        # provider baked in; switch to "anthropic" here if needed
       - key: GROQ_API_KEY
-        sync: false
-      - key: ANTHROPIC_API_KEY
-        sync: false
+        sync: false        # secret: set in the dashboard
+      # - key: ANTHROPIC_API_KEY   # only needed if NW_PROVIDER=anthropic
+      #   sync: false
