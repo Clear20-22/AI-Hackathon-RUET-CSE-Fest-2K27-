@@ -1,7 +1,7 @@
 """System prompt for the rule compiler, rendered from the registry."""
 from __future__ import annotations
 
-from app.rules.registry import BUILTINS, EVENT_FIELDS, FEATURES, FAMILY_WINDOWS, feature_meaning
+from app.rules.registry import BUILTINS, EVENT_FIELDS, FEATURES, FAMILY_WINDOWS
 
 _GRAMMAR = """\
 You translate ONE fraud rule, spoken in English by a bank's risk desk, into an exact JSON rule.
@@ -77,18 +77,56 @@ Output:
 """
 
 
+_PLAIN = {
+    "TRANSFER": "transfer", "MFS_CASHOUT": "MFS cash-out", "CARD_TXN": "card payment", "BILL_PAY": "bill payment",
+    "LOGIN": "login", "SIM_SWAP": "SIM swap", "DEVICE_CHANGE": "device change", "PASSWORD_RESET": "password reset",
+}
+
+_LEGEND = """\
+Feature line format: name = AGG | event types counted | same <key> as the current event | window | current | empty
+  count = number of earlier events; distinct:X = number of different values of event.X;
+  sum = sum of event.amount (events without amount skipped); max = largest event.amount;
+  latest:X = event.X of the latest earlier event (missing if none or it lacks X);
+  mins_since = whole minutes (rounded down) since the latest earlier event.
+  window Nm = its ts is in the N minutes before this event, both ends included; no window = whole night.
+  current=yes: the current event also counts if it qualifies; current=no: it does not.
+  "outgoing payments" always means the four kinds TRANSFER, MFS_CASHOUT, CARD_TXN, BILL_PAY.
+  Only these windows exist. A family with {N} exists ONLY for the listed N."""
+
+
+def _compact(f, name: str) -> str:
+    from app.rules.registry import _TYPE_ORDER
+
+    types = ",".join(t for t in _TYPE_ORDER if t in f.types)
+    agg = f.agg.replace(":amount", "")
+    parts = [f"{name} = {agg}", types, f"same {f.key}"]
+    if f.filter_text:
+        parts.append(f.filter_text.replace("whose ", "only those whose "))
+    parts.append(f"window {f.window}m" if f.window else "no window")
+    parts.append("current=yes" if f.include_current else "current=no")
+    parts.append("empty=0" if f.empty_is_zero else "empty=missing")
+    return " | ".join(parts)
+
+
 def render() -> str:
-    lines = [_GRAMMAR, "KEYWORD TABLE", "", "Event fields (current event; a field the event type does not have is missing):"]
+    lines = [_GRAMMAR, "KEYWORD TABLE", "",
+             "Event fields: event.<path>, read from the current event; missing if its type lacks the field:"]
     for path, (_types, meaning) in EVENT_FIELDS.items():
         lines.append(f"  event.{path}: {meaning}")
     lines += ["", "Built-in facts:"]
     for name, meaning in BUILTINS.items():
         lines.append(f"  {name}: {meaning}")
-    lines += ["", "Features (computed from the night's history):"]
+    lines += ["", "Features:", _LEGEND]
+    done = set()
+    for fam, windows in FAMILY_WINDOWS.items():
+        first = FEATURES[f"{fam}_{windows[0]}m"]
+        line = _compact(first, f"{fam}_{{N}}m").replace(f"window {first.window}m", "window Nm")
+        lines.append(f"  {line} | N in {list(windows)}")
+        done |= {f"{fam}_{n}m" for n in windows}
     for name, f in FEATURES.items():
-        lines.append(f"  {name}: {feature_meaning(f)}")
-    fam = "; ".join(f"{k}_{{N}}m only for N in {list(v)}" for k, v in FAMILY_WINDOWS.items())
-    lines += ["", f"Published windows: {fam}. No other window of these families is defined.", "", _EXAMPLE]
+        if name not in done:
+            lines.append("  " + _compact(f, name))
+    lines += ["", _EXAMPLE]
     return "\n".join(lines)
 
 
