@@ -1,0 +1,10 @@
+.venv
+.env
+.git
+.vscode
+__pycache__
+tests
+tools
+docs
+problem_set
+*.pdf
