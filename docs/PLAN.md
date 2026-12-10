@@ -80,8 +80,7 @@ app/
   main.py            FastAPI app: /health, /decide. Reads the raw body; docs/openapi disabled.
   api_types.py       ApiResponse(status, body), MISSING sentinel, shared dataclasses
   validation.py      per-type schema checks → 400 codes
-  sequencer.py       slot states, fingerprints, gap timer, deadlines, drain task
-  session.py         SessionState (config, accounts, ruleset, history, holds, slots)
+  session.py         SessionState + sequencer (slot states, fingerprints, gap timer, deadlines, drain task)
   pipeline.py        money pipeline, verdicts, compute-then-commit, response builder, explanation
   rules/
     registry.py      keyword table as data: event paths per type, built-ins, features, verbatim RL meanings
@@ -416,11 +415,11 @@ This is the AI core.
 The rule text goes inside `<rule_text>…</rule_text>` as data (§9.4).
 
 **Model and latency (§6 Q5):**
-- The model is configurable with `NW_MODEL` and defaults to `claude-opus-5-5` at low effort. Use the async client.
-- **First task:** a smoke test with the production key from the production host, to confirm access, quota and latency.
+- The compiler uses a configurable provider failover chain `NW_CHAIN` (default: Gemini → Groq ×3 → OpenRouter → DeepSeek → Claude, with `NW_ATTEMPT_TIMEOUT = 6.0`, `NW_BATCH_SIZE = 5`, and `NW_COOLDOWN_S = 20`); `NW_MODEL` and `NW_PROVIDER=anthropic` remain supported for Claude-first mode.
+- **First task:** a smoke test with the production key from the production host, to confirm access, quota and latency (Night 0 verified 7/7 on the failover chain).
 - Choose the model by measured accuracy and full-request latency, not by name.
-- Set the SDK's `max_retries=0`. Each call's timeout is the **remaining** budget, so semaphore wait, call time and our own retry all fit inside the request deadline.
-- Benchmark one batched call per ruleset against parallel per-rule calls, and keep whichever is faster at equal accuracy.
+- Set the SDK's `max_retries=0`. Each call's timeout is the **remaining** budget (capped per attempt by `NW_ATTEMPT_TIMEOUT`), so semaphore wait, call time and our own retry all fit inside the request deadline.
+- Batch compile per ruleset (`_prefill_batch`) with per-rule retry fallback for any missing or doubtful rule.
 
 **Cache:**
 - **Key:** `sha256(COMPILER_VERSION + model + text)`, where `COMPILER_VERSION` covers the prompt, registry and schema. A rule id is never part of the key. `id`, `priority` and `enabled` are reattached from the current ruleset.
@@ -479,12 +478,14 @@ The rule text goes inside `<rule_text>…</rule_text>` as data (§9.4).
 | Q2 | Does "same payload" include `received_at`? | **Ask organizers.** Provisional: the full payload, including `received_at` (§4.3). |
 | Q3 | What happens when some rule fails to compile? | **Resolved:** atomic, `422 COMPILATION_FAILED`, the old ruleset stays (RL §1.8, review C02). |
 | Q4 | When several consecutive seqs are missing, does each one get its own full gap timeout? | **Ask organizers.** Provisional: one shared deadline from the earliest pending arrival (§4.3). |
-| Q5 | Which model? | Configurable with `NW_MODEL`. Smoke-test the real key and host first, then pick by measured accuracy and latency. |
+| Q5 | Which model? | **Resolved in code:** `NW_CHAIN` failover chain (default Gemini → Groq ×3 → OpenRouter → DeepSeek → Claude; `NW_MODEL` / `NW_PROVIDER=anthropic` optional). Night 0 verified 7/7 on the chain. |
 | Q6 | Which host? | Any host that gives a single instance with one worker, no sleep or scale-to-zero, **no auto-redeploy**, outbound access to the API, and HTTPS. Verify each item on the real host. |
 | Q7 | How long must the service stay up? | **Resolved:** until **14 Dec 10 PM**, untouched. Rulebook §3.1 says "online and unchanged until the finalists are announced (14 December 2026, 10:00 PM)", which is stricter than the PS's 12 Dec. |
 | Q8 | Abuse caps? | Configurable with env vars and set conservatively. Never evict an active session (§9.1). No per-IP limit. |
 | Q9 | What should happen to an event that cannot be processed before 8 s? | **Ask organizers.** Provisional: settle it with no state change, matching the PS §5.1 timeout row (§4.3). |
 | Q10 | Should a negative balance or day count get `INVALID_FIELD`? | Team decision. Proposed: yes. It is an "impossible value" (PS §8.4), and a valid event never has one, so the check costs nothing. |
+| Q11 | What is the exact AST nesting depth limit? (`Code_Review.md` R-H2) | **Ask organizers.** RL §1.5 / PLAN §4.8 specify `≤ 5`; implementation currently sets `MAX_DEPTH = 8` (`app/rules/compiler.py:39`) as a permissive bound. |
+| Q12 | Does "latest" (`latest:*`, `mins_since`, `mins_since_beneficiary_add`) mean latest by commit (`seq`) order or by `ts`? (`Code_Review.md` R-M3) | **Ask organizers.** Provisional: history/commit (`seq`) order (`app/rules/features.py:110,153,157`). |
 
 ---
 

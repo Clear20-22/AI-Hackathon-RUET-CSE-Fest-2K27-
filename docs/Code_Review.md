@@ -84,3 +84,36 @@ Already in PLAN §6: **Q1** aggregation, **Q2** `received_at` in fingerprint (R-
 2. **Team call on R-H1** (received_at) and **R-H2** (depth) — both are one-line changes, decide and apply.
 3. Fold R-M2/M3/M4 into a cleanup branch; add the missing idempotency test from R-H1.
 4. Update PLAN §6 with the two new open questions and send the organizer email if it hasn't gone yet.
+
+---
+
+## Reviewer update — PRs #6–#10 (`main` @ `21934a6`, Mehedi)
+
+### PR review summary
+- **PR #6 (`bed8056`, `docs/TEAM.md`):** Docs-only; matches `PLAN.md §8` roles, deadlines, and ground rules.
+- **PR #7 (`916ac5f`, batch compile + compact prompt + failover):** Touched Coder-owned files only (`app/rules/compiler.py`, `app/rules/prompt.py`, `tests/conftest.py`, `tests/test_core.py`, `tests/test_traps.py`).
+  - `_prefill_batch` preserves atomic ruleset semantics: only clean, validated ASTs without unknown-name or number-mismatch diagnostics enter `_cache`, and anything missing falls back to per-rule `compile_text` retries.
+  - `app/rules/prompt.py` remains rendered from `app/rules/registry.py` (single source of truth).
+  - **R-B1 partial update:** Live Night 0 verified **7/7** via the OpenAI-compatible chain. The Anthropic path (`app/rules/compiler.py:241-265`) still sends `output_config={"effort": EFFORT}` unverified against `anthropic==2.19.0`.
+- **PR #8 (`3931aae`, failover across every provider):** Added `tests/test_failover.py` (3 tests for cooldowns, short-cooldown retry, and all-down failure) plus `.env.example`, `README.md`, and `render.yaml` updates. Note: edited `README.md` and `render.yaml` outside Coder's `TEAM.md` file list, though changes matched the code.
+- **PR #9 (`fbff3d1`, Gemini first in `NW_CHAIN`):** Touched `.env.example`, `README.md`, `app/rules/compiler.py`. Live Night 0 verified **7/7**.
+- **PR #10 (`21934a6`, compiler accuracy eval + prompt/extractor fixes):** Touched `.env.example`, `README.md`, `app/rules/compiler.py`, `app/rules/outcome.py`, `app/rules/prompt.py`, `docs/ACCURACY.md`, `tests/compiler_eval/cases.json`, `tests/test_failover.py`, `tools/compiler_eval.py`.
+  - Fixed `"HOLD"` regex in `outcome.py:17` so `"both of these hold:"` is not misread as a HOLD decision.
+  - Added parallel chunked batching (`NW_BATCH_SIZE=5`), `NW_ATTEMPT_TIMEOUT=6.0`, and `fut.add_done_callback(...)` in `compile_text` to avoid unretrieved-future-exception warnings.
+  - Added `tests/compiler_eval/cases.json` (16 cases) and `tools/compiler_eval.py`; reported 16/16 on Gemini (`3.5-flash`) and 10/10 on Groq (`gpt-oss-120b`), with free-tier rate-limit risk noted in `docs/ACCURACY.md`.
+
+### New findings from PRs #7–#10
+- **R-M5 (Medium — bug in `app/rules/compiler.py:221-224`):** In `_call_openai_compat`, `if model.startswith("openai/gpt-oss"): payload["reasoning_effort"] = REASONING` is indented inside `if provider == "gemini":`. When falling back to Groq (`groq:openai/gpt-oss-120b` or `groq:openai/gpt-oss-20b`), `NW_REASONING` is no longer sent. Fix (Coder): unindent lines 223–224 to align with `if provider == "gemini":`.
+- **R-L7 (Low — deploy config drift in `render.yaml:13-22`):** `gemini:gemini-3.5-flash` is now first in `DEFAULT_CHAIN` (and `MISTRAL_API_KEY` / `CEREBRAS_API_KEY` are supported), but `render.yaml` does not list `GEMINI_API_KEY` (`sync: false`) and still sets `NW_PROVIDER: groq` (which is a no-op in `compiler.py:341`, since only `"anthropic"` alters `CHAIN`). Fix (Security/deploy): add `GEMINI_API_KEY` (`sync: false`) to `render.yaml`.
+- **R-L8 (Low — dead code in `app/rules/prompt.py:80-83`):** `_PLAIN` dict is defined and unused.
+
+### Status of PR #5 items on `main` @ `21934a6`
+- **R-B1:** Mitigated for primary path (Gemini/Groq/OpenAI-compat chain verified **7/7** on Night 0); Anthropic `output_config` fallback remains unverified.
+- **R-B2 / R-H1 (`received_at` in `fingerprint`):** Unchanged (`app/validation.py:243-245`). Marked provisional in `PLAN.md §6` Q2; edge test added in `tests/test_edge_mehedi.py`.
+- **R-H2 (`MAX_DEPTH = 8` vs `≤ 5`):** Unchanged (`app/rules/compiler.py:39`); added to `PLAN.md §6` as Q11.
+- **R-H3 (shared gap deadline):** Unchanged (`app/session.py:117`); awaiting organizer answer on Q4.
+- **R-M1 (`submit` wait budget):** Unchanged (`app/session.py:83,94` still uses `asyncio.shield(slot.future)` without `wait_for`).
+- **R-M2 (`sum:`/`max:` hardcoded `"amount"`):** Unchanged (`app/rules/features.py:146,148`).
+- **R-M3 (`latest:`/`mins_since` commit order vs `ts`):** Unchanged (`app/rules/features.py:110,153,157`); added to `PLAN.md §6` as Q12.
+- **R-M4 (`explanation` head vs overridden decision):** Unchanged (`app/pipeline.py:136,138`).
+- **R-L1..R-L6:** Unchanged (`R-L2` `_flat` comment, `R-L3` `MONEY` duplication).
